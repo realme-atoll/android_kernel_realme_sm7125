@@ -5134,6 +5134,10 @@ int smblib_set_prop_pd_current_max(struct smb_charger *chg,
 
 		if (val->intval != icl) {
 			power_supply_changed(chg->usb_psy);
+			if (g_oplus_chip &&
+			    g_oplus_chip->charger_type == POWER_SUPPLY_TYPE_USB &&
+			    val->intval >= 1500000)
+				oplus_chg_wake_update_work();
 		}
 
 	} else {
@@ -7533,7 +7537,10 @@ static void typec_src_removal(struct smb_charger *chg)
 	del_timer_sync(&chg->apsd_timer);
 	chg->apsd_ext_timeout = false;
 #ifdef VENDOR_EDIT
-	oplus_vooc_reset_fastchg_after_usbout();
+	if (oplus_vooc_get_fastchg_started())
+		oplus_vooc_turn_off_fastchg();
+	else
+		oplus_vooc_reset_fastchg_after_usbout();
 	oplus_chg_wake_update_work();
 #endif
 }
@@ -16465,7 +16472,8 @@ bool oplus_usb_or_otg_is_present(void)
 
 	vbus_rising = (bool)(stat & USBIN_PLUGIN_RT_STS_BIT);
 
-	if (vbus_rising == false && oplus_vooc_get_fastchg_started() == true) {
+	if (vbus_rising == false && oplus_vooc_get_fastchg_started() == true
+		&& chip->pmic_spmi.smb5_chip->chg.typec_mode != POWER_SUPPLY_TYPEC_NONE) {
 		if (qpnp_get_prop_charger_voltage_now() > 2000 || chip->vbatt_num == 2) {
 			//chg_debug("USBIN_PLUGIN_RT_STS_BIT low but fastchg started true and (chg vol > 2V or SVOOC)\n");
 			vbus_rising = true;
@@ -16504,17 +16512,16 @@ bool oplus_chg_is_usb_present(void)
 
 	vbus_rising = (bool)(stat & USBIN_PLUGIN_RT_STS_BIT);
 
-	if (vbus_rising == false && oplus_vooc_get_fastchg_started() == true) {
+	if (vbus_rising == false && oplus_vooc_get_fastchg_started() == true
+			&& chip->pmic_spmi.smb5_chip->chg.typec_mode != POWER_SUPPLY_TYPEC_NONE) {
 		if (qpnp_get_prop_charger_voltage_now() > 2000) {
 			chg_err("USBIN_PLUGIN_RT_STS_BIT low but fastchg started true and chg vol > 2V\n");
 			vbus_rising = true;
 		}
-	}
-
-	if (vbus_rising == false && (oplus_vooc_get_fastchg_started() == true
-			&& (chip->vbatt_num == 2))) {
-		chg_err("USBIN_PLUGIN_RT_STS_BIT low but fastchg started true and SVOOC\n");
-		vbus_rising = true;
+		if (vbus_rising == false && chip->vbatt_num == 2) {
+			chg_err("USBIN_PLUGIN_RT_STS_BIT low but fastchg started true and SVOOC\n");
+			vbus_rising = true;
+		}
 	}
 
 	if (vbus_rising == false) {

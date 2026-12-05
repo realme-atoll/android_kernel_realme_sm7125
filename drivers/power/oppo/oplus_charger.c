@@ -724,6 +724,9 @@ int oplus_battery_get_property(struct power_supply *psy,
 					val->intval = POWER_SUPPLY_STATUS_CHARGING;
 			} else if (!chip->authenticate) {
 				val->intval = POWER_SUPPLY_STATUS_NOT_CHARGING;
+			} else if (chip->chg_ops && chip->chg_ops->check_chrdet_status
+					&& !chip->chg_ops->check_chrdet_status()) {
+				val->intval = POWER_SUPPLY_STATUS_DISCHARGING;
 			} else if (chip->batt_full) {
 				val->intval = POWER_SUPPLY_STATUS_FULL;
 			} else if (chip->charger_exist || (chip->chg_ops && chip->chg_ops->check_chrdet_status && chip->chg_ops->check_chrdet_status())) {
@@ -3735,6 +3738,24 @@ static void oplus_chg_set_charging_current(struct oplus_chg_chip *chip)
 	chip->chg_ops->charging_current_write_fast(charging_current);
 }
 
+/* Return negotiated USB-PD ICL (mA) when >= 1500mA over USB data+PD, else 0. */
+static int oplus_chg_get_usb_pd_icl_ma(struct oplus_chg_chip *chip)
+{
+	union power_supply_propval pval = {0, };
+
+	if (!chip->chg_ops->oplus_chg_get_pd_type ||
+	    !chip->chg_ops->oplus_chg_get_pd_type() ||
+	    !chip->usb_psy)
+		return 0;
+
+	if (power_supply_get_property(chip->usb_psy,
+			POWER_SUPPLY_PROP_PD_CURRENT_MAX, &pval) ||
+	    pval.intval < 1500000)
+		return 0;
+
+	return min(pval.intval / 1000, 2000);
+}
+
 void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
 {
 	int current_limit = 0;
@@ -3752,13 +3773,19 @@ void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
 	switch (chip->charger_type) {
 		case POWER_SUPPLY_TYPE_UNKNOWN:
 			return;
-		case POWER_SUPPLY_TYPE_USB:
+		case POWER_SUPPLY_TYPE_USB: {
+			int pd_ma;
+
 			current_limit = chip->limits.input_current_usb_ma;
 #ifdef CONFIG_FORCE_FAST_CHARGE
 			if (force_fast_charge > 0 && current_limit < 900)
 				current_limit = 900;
 #endif
+			pd_ma = oplus_chg_get_usb_pd_icl_ma(chip);
+			if (current_limit < pd_ma)
+				current_limit = pd_ma;
 			break;
+		}
 		case POWER_SUPPLY_TYPE_USB_DCP:
 			current_limit = chip->limits.input_current_charger_ma;
 			break;
@@ -3779,10 +3806,15 @@ void oplus_chg_set_input_current_limit(struct oplus_chg_chip *chip)
 				if (current_limit > chip->limits.input_current_led_ma_warm){
 					current_limit = chip->limits.input_current_led_ma_warm;
 				}
-			} else {
+			} else if (!(chip->pd_chging ||
+				     (chip->charger_type == POWER_SUPPLY_TYPE_USB_DCP &&
+				      chip->chg_ops->oplus_chg_get_pd_type &&
+				      chip->chg_ops->oplus_chg_get_pd_type()))) {
 				if (current_limit > chip->limits.input_current_led_ma_normal){
 					current_limit = chip->limits.input_current_led_ma_normal;
 				}
+			} else if (current_limit > 2400) {
+				current_limit = 2400;
 			}
 			charger_xlog_printk(CHG_LOG_CRTI, "[BATTERY]LED STATUS CHANGED, IS ON\n");
 		}
@@ -7821,6 +7853,9 @@ static void oplus_chg_update_work(struct work_struct *work)
 {
 	struct delayed_work *dwork = to_delayed_work(work);
 	struct oplus_chg_chip *chip = container_of(dwork, struct oplus_chg_chip, update_work);
+	bool was_charger_present = chip->charger_exist;
+	static int applied_usb_pd_ma = 0;
+
 	oplus_charger_detect_check(chip);
 	oplus_chg_get_battery_data(chip);
 	if (chip->charger_exist) {
@@ -7830,10 +7865,23 @@ static void oplus_chg_update_work(struct work_struct *work)
 		oplus_chg_check_status_full(chip);
 		oplus_chg_battery_notify_check(chip);
 		oplus_chg_pd_config(chip);
+		if (chip->charger_type == POWER_SUPPLY_TYPE_USB) {
+			int pd_ma = oplus_chg_get_usb_pd_icl_ma(chip);
+
+			if (pd_ma > 0 && pd_ma != applied_usb_pd_ma) {
+				applied_usb_pd_ma = pd_ma;
+				oplus_chg_set_input_current_limit(chip);
+			}
+		} else {
+			applied_usb_pd_ma = 0;
+		}
 		oplus_chg_get_chargerid_voltage(chip);
 		oplus_chg_fast_switch_check(chip);
 		oplus_chg_chargerid_switch_check(chip);
-	} else if (!chip->icon_debounce && !oplus_vooc_get_reset_adapter_st()
+	} else {
+		applied_usb_pd_ma = 0;
+	}
+	if (!chip->charger_exist && !chip->icon_debounce && !oplus_vooc_get_reset_adapter_st()
 			&& !oplus_vooc_is_early_stepping()
 			&& (oplus_vooc_get_fastchg_started()
 			|| oplus_vooc_get_fastchg_dummy_started()
@@ -7853,6 +7901,11 @@ static void oplus_chg_update_work(struct work_struct *work)
 	/* oplus_chg_short_c_battery_check(chip); */
 	wake_up_process(chip->shortc_thread);
 	oplus_chg_battery_update_status(chip);
+
+	/* The Health HAL can miss the oversized battery uevent. */
+	if (was_charger_present && !chip->charger_exist && chip->ac_psy)
+		power_supply_changed(chip->ac_psy);
+
 	oplus_chg_kpoc_power_off_check(chip);
 	oplus_chg_other_thing(chip);
 	/* run again after interval */

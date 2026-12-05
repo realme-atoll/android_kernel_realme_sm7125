@@ -326,8 +326,33 @@ int mp2650_set_vindpm_vol(int vol)//default 4.5V
 }
 
 int mp2650_usbin_input_current_limit[] = {
-    500,    900,    1200,   1500,   1700,   2000,
+    500,    900,    1200,   1500,   1700,   1900,   2000,   2400,   3000,
 };
+
+static const u8 mp2650_icl_reg_vals[] = {
+    REG00_MP2650_1ST_CURRENT_LIMIT_500MA,
+    REG00_MP2650_1ST_CURRENT_LIMIT_900MA,
+    REG00_MP2650_1ST_CURRENT_LIMIT_1100MA,
+    REG00_MP2650_1ST_CURRENT_LIMIT_1400MA,
+    REG00_MP2650_1ST_CURRENT_LIMIT_1600MA,
+    REG00_MP2650_1ST_CURRENT_LIMIT_1900MA,
+    REG00_MP2650_1ST_CURRENT_LIMIT_2000MA,
+    REG00_MP2650_1ST_CURRENT_LIMIT_2400MA,
+    REG00_MP2650_1ST_CURRENT_LIMIT_3000MA,
+};
+
+static int mp2650_set_icl_reg(u8 reg_val)
+{
+    int rc;
+
+    rc = mp2650_config_interface(REG00_MP2650_ADDRESS, reg_val,
+                                 REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
+    if (rc < 0)
+        return rc;
+
+    return mp2650_config_interface(REG0F_MP2650_ADDRESS, reg_val,
+                                   REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
+}
 
 int mp2650_input_Ilimit_disable(void)
 {
@@ -377,6 +402,15 @@ int mp2650_get_pre_icl_index(void)
             break;
         case REG00_MP2650_1ST_CURRENT_LIMIT_1900MA:
             icl_index = 5;
+            break;
+        case REG00_MP2650_1ST_CURRENT_LIMIT_2000MA:
+            icl_index = 6;
+            break;
+        case REG00_MP2650_1ST_CURRENT_LIMIT_2400MA:
+            icl_index = 7;
+            break;
+        case REG00_MP2650_1ST_CURRENT_LIMIT_3000MA:
+            icl_index = 8;
             break;
         default:
             icl_index = 0;
@@ -472,31 +506,9 @@ int mp2650_input_current_limit_write(int current_ma)
         	//<1.2A, have been set 500 in bqmp2650_hardware_init
     	} else {
         	for (i = pre_icl_index - 1; i > 0; i--) {
-            		switch(i) {
-                	case 1:
-                    		 rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_900MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    				 rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_900MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-                    		break;
-                	case 2:
-                    		 rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1100MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    				 rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1100MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-                    		break;
-                	case 3:
-                    		 rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1400MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    				 rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1400MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-                    		break;
-                	case 4:
-                    		 rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1600MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    				 rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1600MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-                    		break;
-                	case 5:
-                    		 rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1900MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-    				 rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1900MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-                    		break;
-                	default:
-                    		break;
-            		 }
-            	msleep(50);
+			if (i < ARRAY_SIZE(mp2650_icl_reg_vals))
+				rc = mp2650_set_icl_reg(mp2650_icl_reg_vals[i]);
+			msleep(50);
           	}
 	}
 
@@ -575,18 +587,41 @@ int mp2650_input_current_limit_write(int current_ma)
     	}
 
     	i = 6; /* 2000 */
-    	rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_2000MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   	rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_2000MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
+	rc = mp2650_set_icl_reg(REG00_MP2650_1ST_CURRENT_LIMIT_2000MA);
     	msleep(90);
     	chg_vol = mp2650_get_charger_vol();
     	if (chg_vol < sw_aicl_point) {
         	i = i - 3; //1.5
         	goto aicl_pre_step;
     	} else if (current_ma < 2000) {
-		i = i - 1;
-        	goto aicl_end;
-	} else {
 		i = 5;
+		goto aicl_end;
+	} else if (current_ma < 2400) {
+		i = 6;
+		goto aicl_end;
+	}
+
+	i = 7; /* 2400 */
+	rc = mp2650_set_icl_reg(REG00_MP2650_1ST_CURRENT_LIMIT_2400MA);
+	msleep(90);
+	chg_vol = mp2650_get_charger_vol();
+	if (chg_vol < sw_aicl_point) {
+		i = 6;
+		goto aicl_pre_step;
+	} else if (current_ma < 3000) {
+		i = 7;
+		goto aicl_end;
+	}
+
+	i = 8; /* 3000 */
+	rc = mp2650_set_icl_reg(REG00_MP2650_1ST_CURRENT_LIMIT_3000MA);
+	msleep(90);
+	chg_vol = mp2650_get_charger_vol();
+	if (chg_vol < sw_aicl_point) {
+		i = 7;
+		goto aicl_pre_step;
+	} else {
+		i = 8;
 		goto aicl_end;
 	}
 
@@ -598,34 +633,8 @@ aicl_end:
 	goto aicl_rerun;
 aicl_rerun:
 	aicl_result = mp2650_usbin_input_current_limit[i];
-	switch (i) {
-		case 0:
-			rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_500MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   			rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_500MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-			break;
-		case 1:
-			rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_900MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   			rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_900MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-			break;
-		case 2:
-			rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1100MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   			rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1100MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-			break;
-		case 3:
-			rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1400MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   			rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1400MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-			break;
-		case 4:
-			rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1600MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   			rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1600MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-			break;
-		case 5:
-			rc = mp2650_config_interface(REG00_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1900MA, REG00_MP2650_1ST_CURRENT_LIMIT_MASK);
-   			rc = mp2650_config_interface(REG0F_MP2650_ADDRESS, REG00_MP2650_1ST_CURRENT_LIMIT_1900MA, REG0F_MP2650_2ND_CURRENT_LIMIT_MASK);
-			break;
-		default:
-			break;
-	}
+	if (i >= 0 && i < ARRAY_SIZE(mp2650_icl_reg_vals))
+		rc = mp2650_set_icl_reg(mp2650_icl_reg_vals[i]);
 		
 	mp2650_set_vindpm_vol(chip->hw_aicl_point);
 	return rc;

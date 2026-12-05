@@ -2088,6 +2088,10 @@ void oplus_vooc_reset_fastchg_after_usbout(void)
 			&& oplus_chg_get_charger_voltage() < 2000) {
 		svooc_early_full_cap = 0;
 		svooc_early_full_lvl = 0;
+		if (g_vooc_chip->fastchg_started) {
+			oplus_vooc_turn_off_fastchg();
+			return;
+		}
 	}
 	g_vooc_chip->vops->reset_fastchg_after_usbout(g_vooc_chip);
 }
@@ -2404,6 +2408,7 @@ void oplus_vooc_turn_off_fastchg(void)
 		oplus_chg_clear_chargerid_info();
 		oplus_vooc_del_watchdog_timer(chip);
 		oplus_chg_set_charger_type_unknown();
+		oplus_vooc_battery_update();
 		oplus_chg_wake_update_work();
 		oplus_vooc_set_awake(chip, false);
 	}
