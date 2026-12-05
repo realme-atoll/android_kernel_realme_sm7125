@@ -58,6 +58,7 @@
 #define REG00_MP2650_1ST_CURRENT_LIMIT_1900MA                  (BIT(5) | BIT(2) | BIT(1))
 #define REG00_MP2650_1ST_CURRENT_LIMIT_2000MA                  (BIT(5) | BIT(3))
 #define REG00_MP2650_1ST_CURRENT_LIMIT_2400MA                  (BIT(5) | BIT(4))
+#define REG00_MP2650_1ST_CURRENT_LIMIT_3000MA                  (BIT(5) | BIT(4) | BIT(3) | BIT(2))
 #define REG00_MP2650_1ST_CURRENT_LIMIT_3600MA                  (BIT(6) | BIT(3))
 
 /* Address:01h */

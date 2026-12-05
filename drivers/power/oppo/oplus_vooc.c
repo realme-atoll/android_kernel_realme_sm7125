@@ -123,17 +123,22 @@ static bool oplus_vooc_is_battemp_exit(void)
 void oplus_vooc_battery_update(void)
 {
 	struct oplus_vooc_chip *chip = g_vooc_chip;
-/*
-		if (!chip) {
-			chg_err("  g_vooc_chip is NULL\n");
-			return ;
-		}
-*/
+	static struct power_supply *ac_psy = NULL;
+
+	if (!chip)
+		return;
+
 	if (!chip->batt_psy) {
 		chip->batt_psy = power_supply_get_by_name("battery");
 	}
+	if (!ac_psy) {
+		ac_psy = power_supply_get_by_name("ac");
+	}
 	if (chip->batt_psy) {
 		power_supply_changed(chip->batt_psy);
+	}
+	if (ac_psy) {
+		power_supply_changed(ac_psy);
 	}
 }
 
@@ -269,6 +274,7 @@ static void check_charger_out_work_func(struct work_struct *work)
 		oplus_vooc_reset_temp_range(chip);
 		vooc_xlog_printk(CHG_LOG_CRTI, "charger out, chg_vol:%d\n", chg_vol);
 		oplus_chg_set_icon_debounce_false();
+		oplus_chg_wake_update_work();
 	}
 }
 
@@ -285,6 +291,7 @@ static void vooc_watchdog_work_func(struct work_struct *work)
 	oplus_vooc_set_awake(chip, false);
 	oplus_vooc_reset_temp_range(chip);
 	oplus_chg_set_icon_debounce_false();
+	oplus_chg_wake_update_work();
 }
 
 static void oplus_vooc_check_charger_out(struct oplus_vooc_chip *chip)
@@ -2073,18 +2080,29 @@ bool oplus_vooc_get_btb_temp_over(void)
 
 void oplus_vooc_reset_fastchg_after_usbout(void)
 {
-	if (!g_vooc_chip) {
+	struct oplus_vooc_chip *chip = g_vooc_chip;
+	int chg_vol;
+
+	if (!chip) {
 		svooc_early_full_stepping = false;
 		svooc_early_full_cap = 0;
 		svooc_early_full_lvl = 0;
 		return;
 	}
-	if (!svooc_early_full_stepping && !g_vooc_chip->reset_adapter
-			&& oplus_chg_get_charger_voltage() < 2000) {
-		svooc_early_full_cap = 0;
-		svooc_early_full_lvl = 0;
+	if (!chip->reset_adapter) {
+		if (svooc_early_full_stepping) {
+			/* The adapter drops VBUS briefly between current retries. */
+			mod_delayed_work(system_wq, &chip->check_charger_out_work,
+					 msecs_to_jiffies(3000));
+		} else {
+			chg_vol = oplus_chg_get_charger_voltage();
+			if (chg_vol >= 0 && chg_vol < 2000) {
+				svooc_early_full_cap = 0;
+				svooc_early_full_lvl = 0;
+			}
+		}
 	}
-	g_vooc_chip->vops->reset_fastchg_after_usbout(g_vooc_chip);
+	chip->vops->reset_fastchg_after_usbout(chip);
 }
 
 void oplus_vooc_switch_fast_chg(void)

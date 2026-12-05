@@ -4754,7 +4754,7 @@ int smblib_get_prop_usb_current_now(struct smb_charger *chg,
 			val->intval = -1;
 		}
 
-		pr_err("[OPLUS_CHG], ibus current: val->intval[%d]", val->intval);
+		pr_debug("[OPLUS_CHG], ibus current: val->intval[%d]", val->intval);
 
 		return rc;
 	}
@@ -5134,6 +5134,8 @@ int smblib_set_prop_pd_current_max(struct smb_charger *chg,
 
 		if (val->intval != icl) {
 			power_supply_changed(chg->usb_psy);
+			if (g_oplus_chip)
+				oplus_chg_wake_update_work();
 		}
 
 	} else {
@@ -5557,6 +5559,9 @@ int smblib_set_prop_pd_active(struct smb_charger *chg,
 	const union power_supply_propval *val)
 {
 	const struct apsd_result *apsd = smblib_get_apsd_result(chg);
+#ifdef VENDOR_EDIT
+	bool pd_changed = chg->pd_active != val->intval;
+#endif
 
 	int rc = 0;
 	int sec_charger;
@@ -5627,7 +5632,8 @@ int smblib_set_prop_pd_active(struct smb_charger *chg,
 	smblib_update_usb_type(chg);
 #ifdef VENDOR_EDIT
 
-	if (chg->pd_active && strcmp("UNKNOWN", apsd->name) == 0) {
+	if (g_oplus_chip && (pd_changed ||
+	    (chg->pd_active && strcmp("UNKNOWN", apsd->name) == 0))) {
 		oplus_chg_wake_update_work();
 	}
 
@@ -13344,6 +13350,13 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 		}
 
 		break;
+#else
+	case POWER_SUPPLY_PROP_CURRENT_NOW:
+		rc = oplus_battery_get_property(psy, psp, val);
+		/* Convert the gauge reading to uA, positive while charging. */
+		if (!rc)
+			val->intval *= -1000;
+		break;
 #endif
 
 	case POWER_SUPPLY_PROP_CURRENT_QNOVO:
@@ -16549,7 +16562,7 @@ int oplus_chg_get_shutdown_soc(void)
 	//	return 0;
 	//}
 	if (!g_oplus_chip->healthd_ready) {
-		chg_err("tongfeng healthd_ready  not ready %s\n", __func__);
+		chg_debug("tongfeng healthd_ready  not ready %s\n", __func__);
 		return -1;
 	}
 

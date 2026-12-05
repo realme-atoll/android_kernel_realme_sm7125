@@ -3051,13 +3051,13 @@ static void usbpd_sm(struct work_struct *w)
 				power_supply_set_property(pd->usb_psy,
 					POWER_SUPPLY_PROP_PD_CURRENT_MAX, &val);
 			} else {
+			int requested_ua = pd->requested_current * 1000;
+
 				/* decreasing current? */
 				ret = power_supply_get_property(pd->usb_psy,
 					POWER_SUPPLY_PROP_PD_CURRENT_MAX, &val);
-				if (!ret &&
-					pd->requested_current < val.intval) {
-					val.intval =
-						pd->requested_current * 1000;
+			if (!ret && requested_ua < val.intval) {
+				val.intval = requested_ua;
 					power_supply_set_property(pd->usb_psy,
 					     POWER_SUPPLY_PROP_PD_CURRENT_MAX,
 					     &val);

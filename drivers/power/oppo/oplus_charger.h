@@ -769,6 +769,8 @@ struct oplus_chg_chip {
 	int pd_svooc;
 	int pd_chging;
 	int pd_wait_svid;
+	int applied_pd_icl_ma;
+	int applied_pd_charger_type;
 	bool is_abnormal_adapter;
 	bool support_abnormal_adapter;
 	int abnormal_adapter_dis_cnt;
@@ -809,6 +811,7 @@ struct oplus_chg_operations {
 	bool (*check_charger_resume)(void);
 	int (*get_charger_type)(void);
 	int (*get_charger_volt)(void);
+	int (*get_charger_volt_checked)(void);
 	int (*get_ibus)(void);
 	int (*get_charger_current)(void);
 	int (*get_real_charger_type)(void);
@@ -898,6 +901,7 @@ void oplus_charger_detect_check(struct oplus_chg_chip *chip);
 int oplus_chg_get_prop_batt_health(struct oplus_chg_chip *chip);
 
 bool oplus_chg_wake_update_work(void);
+int oplus_chg_get_pd_icl_ma(void);
 void oplus_chg_soc_update_when_resume(unsigned long sleep_tm_sec);
 void oplus_chg_soc_update(void);
 int oplus_chg_get_batt_volt(void);
