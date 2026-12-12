@@ -5634,8 +5634,9 @@ void oplus_charger_detect_check(struct oplus_chg_chip *chip)
 				if (oplus_vooc_get_reset_adapter_st()) {
 					oplus_chg_unsuspend_charger();
 				}
-			} else if (oplus_wireless_charge_start() == false) {
-				charger_xlog_printk(CHG_LOG_CRTI, "oplus_wireless_charge_start == false\n");
+			} else if (!chip->wireless_support || oplus_wireless_charge_start() == false) {
+				if (chip->wireless_support)
+					charger_xlog_printk(CHG_LOG_CRTI, "oplus_wireless_charge_start == false\n");
 				charger_resumed = chip->chg_ops->check_charger_resume();
 				oplus_chg_turn_on_charging(chip);
 			}
@@ -6449,7 +6450,7 @@ static void oplus_chg_update_ui_soc(struct oplus_chg_chip *chip)
 		soc_up_limit = SOC_SYNC_UP_RATE_10S;
 	}
 #ifndef WPC_NEW_INTERFACE
-	if ((chip->charger_exist || oplus_wireless_charge_start())
+	if ((chip->charger_exist || (chip->wireless_support && oplus_wireless_charge_start()))
 			&& chip->batt_exist && chip->batt_full && chip->mmi_chg && (chip->stop_chg == 1 || chip->charger_type == 5)) {
 #else
 	if ((chip->charger_exist || oplus_wpc_get_status())
@@ -6483,7 +6484,7 @@ static void oplus_chg_update_ui_soc(struct oplus_chg_chip *chip)
 
 		}
 #ifndef WPC_NEW_INTERFACE
-	} else if ((chip->charger_exist || oplus_wireless_charge_start()) && chip->batt_exist && (CHARGING_STATUS_FAIL != chip->charging_state)
+	} else if ((chip->charger_exist || (chip->wireless_support && oplus_wireless_charge_start())) && chip->batt_exist && (CHARGING_STATUS_FAIL != chip->charging_state)
 				&& chip->mmi_chg && (chip->stop_chg == 1 || chip->charger_type == 5)) {
 #else
 	} else if ((chip->charger_exist || oplus_wpc_get_status()) && chip->batt_exist && (CHARGING_STATUS_FAIL != chip->charging_state)
