@@ -617,6 +617,7 @@ struct oplus_chg_chip {
 	int real_charger_type;
 	int charger_volt;
 	int charger_volt_pre;
+	unsigned long early_full_vbus_since;
 	int sw_full_count;
 	bool sw_full;
 	bool hw_full_by_sw;

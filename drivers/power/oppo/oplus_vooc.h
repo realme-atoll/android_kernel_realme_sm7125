@@ -156,6 +156,7 @@ struct oplus_vooc_chip {
 	bool fastchg_ing;
 	bool fastchg_allow;
 	bool fastchg_to_normal;
+	bool early_full_fallback;
 	bool fastchg_to_warm;
 	bool fastchg_low_temp_full;
 	bool btb_temp_over;
@@ -382,6 +383,7 @@ void oplus_vooc_reset_temp_range(struct oplus_vooc_chip *chip);
 void oplus_vooc_check_set_mcu_sleep(void);
 bool oplus_vooc_get_reset_adapter_st(void);
 bool oplus_vooc_is_early_stepping(void);
+bool oplus_vooc_is_early_full_fallback(void);
 bool oplus_vooc_get_mcu_update_finish_status(void);
 void oplus_vooc_set_update_finish_status_false(void);
 int oplus_vooc_get_reset_active_status(void);

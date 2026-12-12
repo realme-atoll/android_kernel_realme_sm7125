@@ -258,6 +258,10 @@ static void *usbpd_ipc_log;
 #define PD_STATUS_DB_LEN	5
 #define PD_BATTERY_CAP_DB_LEN	9
 
+/* Later PD revisions append fields to these extended data blocks. */
+#define PD_SRC_CAP_EXT_DB_MAX_LEN	25
+#define PD_STATUS_DB_MAX_LEN		7
+
 #define PD_MAX_EXT_MSG_LEN		260
 #define PD_MAX_EXT_MSG_LEGACY_LEN	26
 
@@ -1021,8 +1025,15 @@ static struct rx_msg *pd_ext_msg_received(struct usbpd *pd, u16 header, u8 *buf,
 {
 	struct rx_msg *rx_msg;
 	u16 bytes_to_copy;
-	u16 ext_hdr = *(u16 *)buf;
+	u16 ext_hdr;
 	u8 chunk_num;
+
+	if (len < sizeof(ext_hdr)) {
+		usbpd_err(&pd->dev, "extended message missing header, length: %zu\n",
+			len);
+		return NULL;
+	}
+	memcpy(&ext_hdr, buf, sizeof(ext_hdr));
 
 	if (!PD_MSG_EXT_HDR_IS_CHUNKED(ext_hdr)) {
 		usbpd_err(&pd->dev, "unchunked extended messages unsupported\n");
@@ -1047,6 +1058,17 @@ static struct rx_msg *pd_ext_msg_received(struct usbpd *pd, u16 header, u8 *buf,
 
 	chunk_num = PD_MSG_EXT_HDR_CHUNK_NUM(ext_hdr);
 	if (!chunk_num) {
+		u16 data_len = PD_MSG_EXT_HDR_DATA_SIZE(ext_hdr);
+
+		/* A single-chunk message must contain its entire data block. */
+		if (data_len <= PD_MAX_EXT_MSG_LEGACY_LEN &&
+		    data_len > len - sizeof(ext_hdr)) {
+			usbpd_err(&pd->dev,
+				"truncated extended message, expected: %u received: %zu\n",
+				data_len, len - sizeof(ext_hdr));
+			return NULL;
+		}
+
 		/* allocate new message if first chunk */
 		rx_msg = kzalloc(sizeof(*rx_msg) +
 				PD_MSG_EXT_HDR_DATA_SIZE(ext_hdr),
@@ -3192,10 +3214,13 @@ static void usbpd_sm(struct work_struct *w)
 			kick_sm(pd, 150);
 			break;
 		} else if (IS_EXT(rx_msg, MSG_SOURCE_CAPABILITIES_EXTENDED)) {
-			if (rx_msg->data_len != PD_SRC_CAP_EXT_DB_LEN) {
-				usbpd_err(&pd->dev, "Invalid src cap ext db\n");
+			if (rx_msg->data_len < PD_SRC_CAP_EXT_DB_LEN ||
+			    rx_msg->data_len > PD_SRC_CAP_EXT_DB_MAX_LEN) {
+				usbpd_err(&pd->dev, "Invalid src cap ext db length: %u\n",
+					  rx_msg->data_len);
 				break;
 			}
+			/* Keep the existing 24-byte userspace representation. */
 			memcpy(&pd->src_cap_ext_db, rx_msg->payload,
 				sizeof(pd->src_cap_ext_db));
 			complete(&pd->is_ready);
@@ -3210,10 +3235,13 @@ static void usbpd_sm(struct work_struct *w)
 			complete(&pd->is_ready);
 			break;
 		} else if (IS_EXT(rx_msg, MSG_STATUS)) {
-			if (rx_msg->data_len != PD_STATUS_DB_LEN) {
-				usbpd_err(&pd->dev, "Invalid status db\n");
+			if (rx_msg->data_len < PD_STATUS_DB_LEN ||
+			    rx_msg->data_len > PD_STATUS_DB_MAX_LEN) {
+				usbpd_err(&pd->dev, "Invalid status db length: %u\n",
+					  rx_msg->data_len);
 				break;
 			}
+			/* Preserve the five-byte status ABI and its existing fields. */
 			memcpy(&pd->status_db, rx_msg->payload,
 				sizeof(pd->status_db));
 			kobject_uevent(&pd->dev.kobj, KOBJ_CHANGE);
