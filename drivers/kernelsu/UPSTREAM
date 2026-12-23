@@ -1,0 +1,4 @@
+MamboSU
+https://github.com/RapliVx/KernelSU/tree/737a191a3c7adc16eccf5ff6fca69fcf487f573b/kernel
+Branch xxksu at 737a191a (v32733, UAPI 6) with KSU_IOCTL_HOOK_TYPE ('K', 101) backported from master (bcb0f02a).
+Built into the Atoll kernel using the non-GKI integration.
