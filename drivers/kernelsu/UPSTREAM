@@ -1,0 +1,6 @@
+KernelSU-Next
+https://github.com/KernelSU-Next/KernelSU-Next/tree/465490a26667ba4cf00b3be975a7e28e53978829/kernel
+Legacy branch at 465490a2 (v3.4.0-legacy, v33314, UAPI 5; matches stable release v3.4.2).
+Includes SELinux policy rwlock non-sleeping fix right before preinit (UAPI 6).
+Version metadata is pinned for offline builds. Built into the Atoll kernel using manual hooks with root hiding.
+Includes local manual-hook adb_root wiring in ksu_handle_execveat_sucompat.
