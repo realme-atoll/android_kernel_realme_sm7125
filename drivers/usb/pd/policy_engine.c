@@ -241,6 +241,8 @@ static void *usbpd_ipc_log;
 #define VCONN_ON_TIME		100
 #define SINK_TX_TIME		16
 #define DR_SWAP_RESPONSE_TIME	20
+/* Allow the local host controller to stop, or a PD 3.0 peer to signal SinkTxOK. */
+#define ROLE_CHANGE_TIMEOUT_MS	500
 
 /* tPSHardReset + tSafe0V */
 #define SNK_HARD_RESET_VBUS_OFF_TIME	(35 + 650)
@@ -257,6 +259,10 @@ static void *usbpd_ipc_log;
 #define PD_SRC_CAP_EXT_DB_LEN	24
 #define PD_STATUS_DB_LEN	5
 #define PD_BATTERY_CAP_DB_LEN	9
+
+/* Later PD revisions append fields to these extended data blocks. */
+#define PD_SRC_CAP_EXT_DB_MAX_LEN	25
+#define PD_STATUS_DB_MAX_LEN		7
 
 #define PD_MAX_EXT_MSG_LEN		260
 #define PD_MAX_EXT_MSG_LEGACY_LEN	26
@@ -721,8 +727,8 @@ static inline void pd_reset_protocol(struct usbpd *pd)
 	memset(pd->tx_msgid, 0, sizeof(pd->tx_msgid));
 	pd->send_request = false;
 	pd->send_get_status = false;
-	pd->send_pr_swap = false;
-	pd->send_dr_swap = false;
+	WRITE_ONCE(pd->send_pr_swap, false);
+	WRITE_ONCE(pd->send_dr_swap, false);
 }
 
 static int pd_send_msg(struct usbpd *pd, u8 msg_type, const u32 *data,
@@ -1021,8 +1027,16 @@ static struct rx_msg *pd_ext_msg_received(struct usbpd *pd, u16 header, u8 *buf,
 {
 	struct rx_msg *rx_msg;
 	u16 bytes_to_copy;
-	u16 ext_hdr = *(u16 *)buf;
+	u16 ext_hdr;
+	u16 chunk_offset;
 	u8 chunk_num;
+
+	if (len < sizeof(ext_hdr)) {
+		usbpd_err(&pd->dev, "extended message missing header, length: %zu\n",
+			len);
+		return NULL;
+	}
+	memcpy(&ext_hdr, buf, sizeof(ext_hdr));
 
 	if (!PD_MSG_EXT_HDR_IS_CHUNKED(ext_hdr)) {
 		usbpd_err(&pd->dev, "unchunked extended messages unsupported\n");
@@ -1046,6 +1060,7 @@ static struct rx_msg *pd_ext_msg_received(struct usbpd *pd, u16 header, u8 *buf,
 	}
 
 	chunk_num = PD_MSG_EXT_HDR_CHUNK_NUM(ext_hdr);
+	chunk_offset = chunk_num * PD_MAX_EXT_MSG_LEGACY_LEN;
 	if (!chunk_num) {
 		/* allocate new message if first chunk */
 		rx_msg = kzalloc(sizeof(*rx_msg) +
@@ -1068,6 +1083,10 @@ static struct rx_msg *pd_ext_msg_received(struct usbpd *pd, u16 header, u8 *buf,
 		}
 
 		rx_msg = pd->rx_ext_msg;
+		if (chunk_offset >= rx_msg->data_len) {
+			usbpd_err(&pd->dev, "extended message chunk outside data block\n");
+			return NULL;
+		}
 	}
 
 	/*
@@ -1077,23 +1096,22 @@ static struct rx_msg *pd_ext_msg_received(struct usbpd *pd, u16 header, u8 *buf,
 	 * - for chunks 0..N-2, copy 26 bytes
 	 * - for the last chunk (N-1), copy the remainder
 	 */
-	bytes_to_copy =
-		min((rx_msg->data_len - chunk_num * PD_MAX_EXT_MSG_LEGACY_LEN),
-			PD_MAX_EXT_MSG_LEGACY_LEN);
+	bytes_to_copy = min(rx_msg->data_len - chunk_offset,
+			    PD_MAX_EXT_MSG_LEGACY_LEN);
 
-	/* check against received length to avoid overrun */
 	if (bytes_to_copy > len - sizeof(ext_hdr)) {
-		usbpd_warn(&pd->dev, "not enough bytes in chunk, expected:%u received:%lu\n",
+		usbpd_warn(&pd->dev, "not enough bytes in chunk, expected: %u received: %zu\n",
 			bytes_to_copy, len - sizeof(ext_hdr));
-		bytes_to_copy = len - sizeof(ext_hdr);
+		if (!chunk_num)
+			kfree(rx_msg);
+		return NULL;
 	}
 
-	memcpy(rx_msg->payload + chunk_num * PD_MAX_EXT_MSG_LEGACY_LEN, buf + 2,
-			bytes_to_copy);
+	memcpy(rx_msg->payload + chunk_offset, buf + sizeof(ext_hdr),
+	       bytes_to_copy);
 
 	/* request next chunk? */
-	if ((rx_msg->data_len - chunk_num * PD_MAX_EXT_MSG_LEGACY_LEN) >
-			PD_MAX_EXT_MSG_LEGACY_LEN) {
+	if (rx_msg->data_len - chunk_offset > PD_MAX_EXT_MSG_LEGACY_LEN) {
 		struct pd_request_chunk *req;
 
 		if (pd->rx_ext_msg && pd->rx_ext_msg != rx_msg) {
@@ -2539,6 +2557,18 @@ static inline bool is_sink_tx_ok(struct usbpd *pd)
 	return true;
 }
 
+/* The SM7125 charger exposes OTG permission separately from the live role. */
+static bool usbpd_source_allowed(struct usbpd *pd)
+{
+	union power_supply_propval otg;
+
+	if (!IS_ENABLED(CONFIG_OPLUS_SM7125R_CHARGER))
+		return true;
+
+	return !power_supply_get_property(pd->usb_psy,
+			POWER_SUPPLY_PROP_OTG_SWITCH, &otg) && otg.intval;
+}
+
 /* Handles current state and determines transitions */
 static void usbpd_sm(struct work_struct *w)
 {
@@ -2630,14 +2660,15 @@ static void usbpd_sm(struct work_struct *w)
 				POWER_SUPPLY_PROP_PR_SWAP, &val);
 
 		/* set due to dual_role class "mode" change */
-		if (pd->forced_pr != POWER_SUPPLY_TYPEC_PR_NONE)
-			val.intval = pd->forced_pr;
-		else /* Set CC back to DRP toggle */
+		val.intval = READ_ONCE(pd->forced_pr);
+		if (val.intval == POWER_SUPPLY_TYPEC_PR_NONE ||
+		    (val.intval == POWER_SUPPLY_TYPEC_PR_SOURCE &&
+		     !usbpd_source_allowed(pd)))
 			val.intval = POWER_SUPPLY_TYPEC_PR_DUAL;
 
 		power_supply_set_property(pd->usb_psy,
 				POWER_SUPPLY_PROP_TYPEC_POWER_ROLE, &val);
-		pd->forced_pr = POWER_SUPPLY_TYPEC_PR_NONE;
+		WRITE_ONCE(pd->forced_pr, POWER_SUPPLY_TYPEC_PR_NONE);
 
 		pd->current_state = PE_UNKNOWN;
 		pd_reset_protocol(pd);
@@ -2907,8 +2938,7 @@ static void usbpd_sm(struct work_struct *w)
 			break;
 
 		/* handle outgoing requests */
-		if (pd->send_pr_swap) {
-			pd->send_pr_swap = false;
+		if (xchg(&pd->send_pr_swap, false)) {
 			ret = pd_send_msg(pd, MSG_PR_SWAP, NULL, 0, SOP_MSG);
 			if (ret) {
 				usbpd_set_state(pd, PE_SEND_SOFT_RESET);
@@ -2917,8 +2947,7 @@ static void usbpd_sm(struct work_struct *w)
 
 			pd->current_state = PE_PRS_SRC_SNK_SEND_SWAP;
 			kick_sm(pd, SENDER_RESPONSE_TIME);
-		} else if (pd->send_dr_swap) {
-			pd->send_dr_swap = false;
+		} else if (xchg(&pd->send_dr_swap, false)) {
 			ret = pd_send_msg(pd, MSG_DR_SWAP, NULL, 0, SOP_MSG);
 			if (ret) {
 				usbpd_set_state(pd, PE_SEND_SOFT_RESET);
@@ -3051,13 +3080,13 @@ static void usbpd_sm(struct work_struct *w)
 				power_supply_set_property(pd->usb_psy,
 					POWER_SUPPLY_PROP_PD_CURRENT_MAX, &val);
 			} else {
+				int requested_ua = pd->requested_current * 1000;
+
 				/* decreasing current? */
 				ret = power_supply_get_property(pd->usb_psy,
 					POWER_SUPPLY_PROP_PD_CURRENT_MAX, &val);
-				if (!ret &&
-					pd->requested_current < val.intval) {
-					val.intval =
-						pd->requested_current * 1000;
+				if (!ret && requested_ua < val.intval) {
+					val.intval = requested_ua;
 					power_supply_set_property(pd->usb_psy,
 					     POWER_SUPPLY_PROP_PD_CURRENT_MAX,
 					     &val);
@@ -3151,7 +3180,16 @@ static void usbpd_sm(struct work_struct *w)
 			dr_swap(pd);
 			break;
 		} else if (IS_CTRL(rx_msg, MSG_PR_SWAP)) {
-			/* TODO: should we Reject in certain circumstances? */
+			/* A computer must not turn its USB peripheral into its
+			 * charger. A local request through Android is separate.
+			 */
+			if (IS_ENABLED(CONFIG_OPLUS_SM7125R_CHARGER) &&
+			    (pd->current_dr == DR_UFP || !usbpd_source_allowed(pd))) {
+				ret = pd_send_msg(pd, MSG_REJECT, NULL, 0, SOP_MSG);
+				if (ret)
+					usbpd_set_state(pd, PE_SEND_SOFT_RESET);
+				break;
+			}
 			ret = pd_send_msg(pd, MSG_ACCEPT, NULL, 0, SOP_MSG);
 			if (ret) {
 				usbpd_set_state(pd, PE_SEND_SOFT_RESET);
@@ -3192,10 +3230,13 @@ static void usbpd_sm(struct work_struct *w)
 			kick_sm(pd, 150);
 			break;
 		} else if (IS_EXT(rx_msg, MSG_SOURCE_CAPABILITIES_EXTENDED)) {
-			if (rx_msg->data_len != PD_SRC_CAP_EXT_DB_LEN) {
-				usbpd_err(&pd->dev, "Invalid src cap ext db\n");
+			if (rx_msg->data_len < PD_SRC_CAP_EXT_DB_LEN ||
+			    rx_msg->data_len > PD_SRC_CAP_EXT_DB_MAX_LEN) {
+				usbpd_err(&pd->dev, "Invalid src cap ext db length: %u\n",
+					  rx_msg->data_len);
 				break;
 			}
+			/* Keep the existing 24-byte userspace representation. */
 			memcpy(&pd->src_cap_ext_db, rx_msg->payload,
 				sizeof(pd->src_cap_ext_db));
 			complete(&pd->is_ready);
@@ -3210,10 +3251,13 @@ static void usbpd_sm(struct work_struct *w)
 			complete(&pd->is_ready);
 			break;
 		} else if (IS_EXT(rx_msg, MSG_STATUS)) {
-			if (rx_msg->data_len != PD_STATUS_DB_LEN) {
-				usbpd_err(&pd->dev, "Invalid status db\n");
+			if (rx_msg->data_len < PD_STATUS_DB_LEN ||
+			    rx_msg->data_len > PD_STATUS_DB_MAX_LEN) {
+				usbpd_err(&pd->dev, "Invalid status db length: %u\n",
+					  rx_msg->data_len);
 				break;
 			}
+			/* Preserve the five-byte status ABI and its existing fields. */
 			memcpy(&pd->status_db, rx_msg->payload,
 				sizeof(pd->status_db));
 			kobject_uevent(&pd->dev.kobj, KOBJ_CHANGE);
@@ -3318,8 +3362,12 @@ static void usbpd_sm(struct work_struct *w)
 				break;
 
 			/* handle outgoing requests */
-			if (pd->send_pr_swap) {
-				pd->send_pr_swap = false;
+			if (xchg(&pd->send_pr_swap, false)) {
+				/* OTG may have been disabled while waiting for SinkTxOK. */
+				if (!usbpd_source_allowed(pd)) {
+					complete(&pd->is_ready);
+					break;
+				}
 				ret = pd_send_msg(pd, MSG_PR_SWAP, NULL, 0,
 						SOP_MSG);
 				if (ret) {
@@ -3329,8 +3377,7 @@ static void usbpd_sm(struct work_struct *w)
 
 				pd->current_state = PE_PRS_SNK_SRC_SEND_SWAP;
 				kick_sm(pd, SENDER_RESPONSE_TIME);
-			} else if (pd->send_dr_swap) {
-				pd->send_dr_swap = false;
+			} else if (xchg(&pd->send_dr_swap, false)) {
 				ret = pd_send_msg(pd, MSG_DR_SWAP, NULL, 0,
 						SOP_MSG);
 				if (ret) {
@@ -3390,6 +3437,7 @@ static void usbpd_sm(struct work_struct *w)
 	case PE_PRS_SRC_SNK_SEND_SWAP:
 		if (!IS_CTRL(rx_msg, MSG_ACCEPT)) {
 			pd->current_state = PE_SRC_READY;
+			complete(&pd->is_ready);
 			break;
 		}
 
@@ -3430,6 +3478,7 @@ static void usbpd_sm(struct work_struct *w)
 	case PE_PRS_SNK_SRC_SEND_SWAP:
 		if (!IS_CTRL(rx_msg, MSG_ACCEPT)) {
 			pd->current_state = PE_SNK_READY;
+			complete(&pd->is_ready);
 			break;
 		}
 
@@ -3626,7 +3675,8 @@ static int psy_changed(struct notifier_block *nb, unsigned long evt, void *ptr)
 		/* if waiting for SinkTxOk to start an AMS */
 		if (pd->spec_rev == USBPD_REV_30 &&
 			typec_mode == POWER_SUPPLY_TYPEC_SOURCE_HIGH &&
-			(pd->send_pr_swap || pd->send_dr_swap || pd->vdm_tx))
+			(READ_ONCE(pd->send_pr_swap) ||
+			 READ_ONCE(pd->send_dr_swap) || pd->vdm_tx))
 			break;
 
 		if (pd->current_pr == PR_SINK)
@@ -3734,7 +3784,8 @@ static int usbpd_dr_set_property(struct dual_role_phy_instance *dual_role,
 {
 	struct usbpd *pd = dual_role_get_drvdata(dual_role);
 	union power_supply_propval value;
-	int wait_count = 5;
+	unsigned long deadline;
+	int ret, wait_count;
 	bool do_swap = false;
 
 	if (!pd)
@@ -3744,24 +3795,36 @@ static int usbpd_dr_set_property(struct dual_role_phy_instance *dual_role,
 	case DUAL_ROLE_PROP_MODE:
 		usbpd_dbg(&pd->dev, "Setting mode to %d\n", *val);
 
+		if (*val == DUAL_ROLE_PROP_MODE_DFP && !usbpd_source_allowed(pd))
+			return -EPERM;
+
 		/*
 		 * Forces disconnect on CC and re-establishes connection.
 		 * This does not use PD-based PR/DR swap
 		 */
 		if (*val == DUAL_ROLE_PROP_MODE_UFP)
-			pd->forced_pr = POWER_SUPPLY_TYPEC_PR_SINK;
+			WRITE_ONCE(pd->forced_pr, POWER_SUPPLY_TYPEC_PR_SINK);
 		else if (*val == DUAL_ROLE_PROP_MODE_DFP)
-			pd->forced_pr = POWER_SUPPLY_TYPEC_PR_SOURCE;
+			WRITE_ONCE(pd->forced_pr, POWER_SUPPLY_TYPEC_PR_SOURCE);
+		else
+			return -EOPNOTSUPP;
 
 		/* new mode will be applied in disconnect handler */
-		set_power_role(pd, PR_NONE);
+		ret = set_power_role(pd, PR_NONE);
+		if (ret) {
+			WRITE_ONCE(pd->forced_pr, POWER_SUPPLY_TYPEC_PR_NONE);
+			return ret;
+		}
 
-		/* wait until it takes effect */
-		while (pd->forced_pr != POWER_SUPPLY_TYPEC_PR_NONE &&
-				--wait_count)
+		/* The disconnect handler may still be stopping the USB host. */
+		deadline = jiffies + msecs_to_jiffies(ROLE_CHANGE_TIMEOUT_MS);
+		while (READ_ONCE(pd->forced_pr) != POWER_SUPPLY_TYPEC_PR_NONE &&
+		       time_before(jiffies, deadline))
 			msleep(20);
 
-		if (!wait_count) {
+		if (READ_ONCE(pd->forced_pr) != POWER_SUPPLY_TYPEC_PR_NONE) {
+			/* A later unplug must not replay an abandoned role change. */
+			WRITE_ONCE(pd->forced_pr, POWER_SUPPLY_TYPEC_PR_NONE);
 			usbpd_err(&pd->dev, "setting mode timed out\n");
 			/* Setting it to DRP. HW can figure out new mode */
 			value.intval = POWER_SUPPLY_TYPEC_PR_DUAL;
@@ -3809,7 +3872,7 @@ static int usbpd_dr_set_property(struct dual_role_phy_instance *dual_role,
 
 			mutex_lock(&pd->swap_lock);
 			reinit_completion(&pd->is_ready);
-			pd->send_dr_swap = true;
+			WRITE_ONCE(pd->send_dr_swap, true);
 
 			if (pd->current_state == PE_SRC_READY &&
 					!in_src_ams(pd))
@@ -3819,7 +3882,8 @@ static int usbpd_dr_set_property(struct dual_role_phy_instance *dual_role,
 
 			/* wait for operation to complete */
 			if (!wait_for_completion_timeout(&pd->is_ready,
-					msecs_to_jiffies(100))) {
+					msecs_to_jiffies(ROLE_CHANGE_TIMEOUT_MS))) {
+				WRITE_ONCE(pd->send_dr_swap, false);
 				usbpd_err(&pd->dev, "data_role swap timed out\n");
 				mutex_unlock(&pd->swap_lock);
 				return -ETIMEDOUT;
@@ -3844,6 +3908,8 @@ static int usbpd_dr_set_property(struct dual_role_phy_instance *dual_role,
 		usbpd_dbg(&pd->dev, "Setting power_role to %d\n", *val);
 
 		if (*val == DUAL_ROLE_PROP_PR_SRC) {
+			if (!usbpd_source_allowed(pd))
+				return -EPERM;
 			if (pd->current_pr == PR_SINK)
 				do_swap = true;
 		} else if (*val == DUAL_ROLE_PROP_PR_SNK) {
@@ -3863,7 +3929,7 @@ static int usbpd_dr_set_property(struct dual_role_phy_instance *dual_role,
 
 			mutex_lock(&pd->swap_lock);
 			reinit_completion(&pd->is_ready);
-			pd->send_pr_swap = true;
+			WRITE_ONCE(pd->send_pr_swap, true);
 
 			if (pd->current_state == PE_SRC_READY &&
 					!in_src_ams(pd))
@@ -3874,6 +3940,7 @@ static int usbpd_dr_set_property(struct dual_role_phy_instance *dual_role,
 			/* wait for operation to complete */
 			if (!wait_for_completion_timeout(&pd->is_ready,
 					msecs_to_jiffies(2000))) {
+				WRITE_ONCE(pd->send_pr_swap, false);
 				usbpd_err(&pd->dev, "power_role swap timed out\n");
 				mutex_unlock(&pd->swap_lock);
 				return -ETIMEDOUT;
@@ -4589,6 +4656,9 @@ int oplus_pdo_select(int vbus_mv, int ibus_ma)
 	u32 pdo = 0;
 	struct usbpd *pd = pd_lobal;
 
+	if (!pd)
+		return -ENODEV;
+
 	for (i = 0; i < ARRAY_SIZE(pd->received_pdos); i++) {
 		pdo = pd->received_pdos[i];
 		if (vbus_mv == PD_SRC_PDO_FIXED_VOLTAGE(pdo) * 50 || pdo == 0)
@@ -4619,6 +4689,14 @@ int oplus_pdo_select(int vbus_mv, int ibus_ma)
 				vbus_mv, PD_SRC_PDO_FIXED_VOLTAGE(pd->received_pdos[i]) * 50);
 		}
 		rc = -EINVAL;
+		goto out;
+	}
+
+	if (pd->in_explicit_contract && pd->selected_pdo == i + 1 &&
+	    pd->current_voltage == vbus_mv * 1000 &&
+	    PD_SRC_PDO_TYPE(pdo) == PD_SRC_PDO_TYPE_FIXED &&
+	    pd->requested_current == ibus_ma) {
+		rc = 0;
 		goto out;
 	}
 

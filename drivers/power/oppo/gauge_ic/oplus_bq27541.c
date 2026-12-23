@@ -702,7 +702,10 @@ static int zy0603_protect_check(void)
 
 	/*printk(KERN_ERR "[%s] v12 unseal start\n", __func__);*/
 	if (!gauge_ic || (gauge_ic && !gauge_ic->batt_zy0603) || (gauge_ic && gauge_ic->afi_count == 0)) {
-		printk(KERN_ERR "[%s] return for %s\n", __func__, !gauge_ic ? "guage is null" : "is not zy0603 gauge");
+		if (!gauge_ic)
+			pr_err("[%s] gauge is null\n", __func__);
+		else
+			pr_debug("[%s] no ZY0603 AFI check required\n", __func__);
 		return -1;
 	}
 
@@ -1693,7 +1696,7 @@ static int bq27541_get_average_current(void)
 		ret = bq27541_read_i2c(gauge_ic->cmd_addr.reg_ai, &curr);
 		if (ret) {
 			dev_err(gauge_ic->dev, "error reading current.\n");
-			return gauge_ic->current_pre;
+			return -gauge_ic->current_pre;
 		}
 	} else {
 		return -gauge_ic->current_pre;
