@@ -24,6 +24,7 @@
 #include <linux/acct.h>
 #include <linux/tsacct_kern.h>
 #include <linux/file.h>
+#include <linux/pid.h>
 #include <linux/fdtable.h>
 #include <linux/freezer.h>
 #include <linux/binfmts.h>
@@ -1650,6 +1651,7 @@ static long kernel_waitid(int which, pid_t upid, struct waitid_info *infop,
 {
 	struct wait_opts wo;
 	struct pid *pid = NULL;
+	unsigned int fd_flags = 0;
 	enum pid_type type;
 	long ret;
 
@@ -1664,30 +1666,37 @@ static long kernel_waitid(int which, pid_t upid, struct waitid_info *infop,
 		type = PIDTYPE_MAX;
 		break;
 	case P_PID:
-		type = PIDTYPE_PID;
-		if (upid <= 0)
-			return -EINVAL;
-		break;
 	case P_PGID:
-		type = PIDTYPE_PGID;
 		if (upid <= 0)
 			return -EINVAL;
+		type = which == P_PID ? PIDTYPE_PID : PIDTYPE_PGID;
+		pid = find_get_pid(upid);
+		break;
+	case P_PIDFD:
+		if (upid < 0)
+			return -EINVAL;
+		type = PIDTYPE_PID;
+		pid = pidfd_get_pid(upid, &fd_flags);
+		if (IS_ERR(pid))
+			return PTR_ERR(pid);
 		break;
 	default:
 		return -EINVAL;
 	}
-
-	if (type < PIDTYPE_MAX)
-		pid = find_get_pid(upid);
 
 	wo.wo_type	= type;
 	wo.wo_pid	= pid;
 	wo.wo_flags	= options;
 	wo.wo_info	= infop;
 	wo.wo_rusage	= ru;
+	if (fd_flags & O_NONBLOCK)
+		wo.wo_flags |= WNOHANG;
 	ret = do_wait(&wo);
-
 	put_pid(pid);
+
+	/* An explicit WNOHANG takes precedence over the pidfd's mode. */
+	if (!ret && (fd_flags & O_NONBLOCK) && !(options & WNOHANG))
+		return -EAGAIN;
 	return ret;
 }
 
