@@ -1,0 +1,4 @@
+SukiSU-Nova (SukiSU-Ultra)
+https://github.com/SukiSU-Ultra/SukiSU-Ultra/tree/5a3ec4145059ed2c4f22c70a16a28a616e104c33/kernel
+Branch builtin-new at 5a3ec414 (v3.0.0, v30686, UAPI 6). Matches stable release v3.0.0 (35000).
+Built into the Atoll kernel using syscall-table tamper and LSM hooks with root hiding.
