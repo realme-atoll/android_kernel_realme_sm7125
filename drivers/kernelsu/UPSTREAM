@@ -1,0 +1,4 @@
+BakaSU
+https://github.com/Baka-SU/BakaSU/tree/5a0e8dd6cbfe62690d8060a3c3e98d35fe686eac/kernel
+Stable tag v1.0.0 at 5a0e8dd6 (v35341, UAPI 7). Version metadata is pinned for offline builds.
+Built into the Atoll kernel using the non-GKI integration.
