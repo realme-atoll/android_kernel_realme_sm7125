@@ -759,13 +759,17 @@ static int apparmor_socket_getpeersec_stream(struct socket *sock,
 					     char __user *optval,
 					     int __user *optlen, unsigned len)
 {
-	struct sock *sk = sock->sk;
+	struct sock *sk;
 	const struct cred *cred;
-	struct aa_label *label;
+	struct aa_label *label = NULL, *raw;
 	struct aa_ns *current_ns;
 	char *name = NULL;
 	int slen, error = 0;
 
+	if (!apparmor_initialized || !sock || !optlen)
+		return -ENOPROTOOPT;
+
+	sk = sock->sk;
 	if (!sk || sk->sk_family != PF_UNIX)
 		return -ENOPROTOOPT;
 
@@ -775,18 +779,27 @@ static int apparmor_socket_getpeersec_stream(struct socket *sock,
 	if (!cred)
 		return -ENOPROTOOPT;
 
-	label = cred_label(cred);
-	if (!label) {
+	if (!cred->security) {
 		put_cred(cred);
 		return -ENOPROTOOPT;
 	}
 
+	raw = cred_label(cred);
+	if (!raw) {
+		put_cred(cred);
+		return -ENOPROTOOPT;
+	}
+	label = aa_get_newest_label(raw);
+	put_cred(cred);
+	if (!label)
+		return -ENOPROTOOPT;
+
 	current_ns = aa_get_current_ns();
 	slen = aa_label_asxprint(&name, current_ns, label,
 				 FLAG_SHOW_MODE | FLAG_VIEW_SUBNS |
-				 FLAG_HIDDEN_UNCONFINED, GFP_KERNEL);
+				 FLAG_HIDDEN_UNCONFINED, GFP_ATOMIC);
 	aa_put_ns(current_ns);
-	put_cred(cred);
+	aa_put_label(label);
 
 	if (slen < 0)
 		return slen;
@@ -797,7 +810,7 @@ static int apparmor_socket_getpeersec_stream(struct socket *sock,
 		goto out_len;
 	}
 
-	if (copy_to_user(optval, name, slen))
+	if (!optval || copy_to_user(optval, name, slen))
 		error = -EFAULT;
 
 out_len:
