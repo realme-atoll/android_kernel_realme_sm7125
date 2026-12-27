@@ -34,6 +34,7 @@ extern int oppo_dimlayer_hbm;
 extern int oppo_panel_alpha;
 extern int hbm_mode;
 extern bool oppo_ffl_trigger_finish;
+extern int oppo_onscreenfp_status;
 
 static struct oppo_brightness_alpha brightness_alpha_lut[] = {
 	{0, 0xff},
@@ -188,7 +189,7 @@ static int oppo_get_panel_brightness_to_alpha(void)
 		return oppo_panel_alpha;
 	}
 
-	if (hbm_mode) {
+	if (hbm_mode && !oppo_dimlayer_hbm) {
 		return 0;
 	}
 
@@ -605,13 +606,23 @@ int sde_crtc_config_fingerprint_dim_layer(struct drm_crtc_state *crtc_state,
 	}
 
 	fingerprint_dim_layer = &cstate->dim_layer[cstate->num_dim_layers];
-	fingerprint_dim_layer->flags = SDE_DRM_DIM_LAYER_INCLUSIVE;
+	if (oppo_dimlayer_hbm && hbm_mode && oppo_onscreenfp_status) {
+		/* Hardware-dim the whole display EXCEPT the RMX2170 optical sensor
+		 * cutout (center 540,2197, r=97) so the rest of the screen holds
+		 * real brightness while the sensor spot shines at full HBM. */
+		fingerprint_dim_layer->flags = SDE_DRM_DIM_LAYER_EXCLUSIVE;
+		fingerprint_dim_layer->rect.x = 443;
+		fingerprint_dim_layer->rect.y = 2100;
+		fingerprint_dim_layer->rect.w = 194;
+		fingerprint_dim_layer->rect.h = 194;
+	} else {
+		fingerprint_dim_layer->flags = SDE_DRM_DIM_LAYER_INCLUSIVE;
+		fingerprint_dim_layer->rect.x = 0;
+		fingerprint_dim_layer->rect.y = 0;
+		fingerprint_dim_layer->rect.w = mode->hdisplay;
+		fingerprint_dim_layer->rect.h = mode->vdisplay;
+	}
 	fingerprint_dim_layer->stage = stage + SDE_STAGE_0;
-
-	fingerprint_dim_layer->rect.x = 0;
-	fingerprint_dim_layer->rect.y = 0;
-	fingerprint_dim_layer->rect.w = mode->hdisplay;
-	fingerprint_dim_layer->rect.h = mode->vdisplay;
 	fingerprint_dim_layer->color_fill = (struct sde_mdss_color) {
 		0, 0, 0, alpha
 	};
