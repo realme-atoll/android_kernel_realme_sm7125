@@ -13560,6 +13560,16 @@ static int smb5_batt_get_prop(struct power_supply *psy,
 			val->intval = g_oplus_chip->batt_capacity_mah * 1000;
 		}
 		break;
+	case POWER_SUPPLY_PROP_CHARGE_NOW:
+		if (g_oplus_chip && g_oplus_chip->batt_rm >= 0) {
+			val->intval = g_oplus_chip->batt_rm * 1000;
+			break;
+		}
+		/* The vendor BMS helper substitutes 50 when the gauge is absent. */
+		if (!chg->bms_psy)
+			return -ENODATA;
+		rc = power_supply_get_property(chg->bms_psy, psp, val);
+		break;
 #endif
 
 	default:
