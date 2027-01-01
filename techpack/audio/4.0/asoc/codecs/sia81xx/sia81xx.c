@@ -799,10 +799,12 @@ static int sia81xx_suspend(
 
 	if(0 == sia81xx->disable_pin) {
 
-		buf = 0x18;
-		if (0 != sia81xx_regmap_write(sia81xx->regmap, 0x06, 1, &buf))
-			pr_err("[  err][%s] %s: write test reg err !!! \r\n", 
-				LOG_FLAG, __func__);
+		if (sia81xx->regmap) {
+			buf = 0x18;
+			if (0 != sia81xx_regmap_write(sia81xx->regmap, 0x06, 1, &buf))
+				pr_err("[  err][%s] %s: write test reg err !!! \r\n",
+					LOG_FLAG, __func__);
+		}
 		mdelay(10); /* wait  */
 
 		spin_lock_irqsave(&sia81xx->rst_lock, flags);

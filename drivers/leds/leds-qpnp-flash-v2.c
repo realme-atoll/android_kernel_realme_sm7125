@@ -836,12 +836,12 @@ static int qpnp_flash_led_calc_max_current(struct qpnp_flash_led *led,
 	/* RESISTANCE = esr_uohm + rslow_uohm */
 	rc = get_property_from_fg(led, POWER_SUPPLY_PROP_RESISTANCE,
 			&rbatt_uohm);
-	if (rc < 0) {
+	if (rc < 0 && (rc != -ENODEV || led->bms_psy)) {
 		pr_err("bms psy does not support resistance, rc=%d\n", rc);
 		return rc;
 	}
 
-	/* If no battery is connected, return max possible flash current */
+	/* Use the existing fallback for boards without a BMS power supply. */
 	if (!rbatt_uohm) {
 		*max_current = FLASH_LED_MAX_TOTAL_CURRENT_MA;
 		return 0;
@@ -983,12 +983,12 @@ static int qpnp_flash_led_calc_bharger_max_current(struct qpnp_flash_led *led,
 	/* RESISTANCE = esr_uohm + rslow_uohm */
 	rc = get_property_from_fg(led, POWER_SUPPLY_PROP_RESISTANCE,
 			&rbatt_uohm);
-	if (rc < 0) {
+	if (rc < 0 && (rc != -ENODEV || led->bms_psy)) {
 		pr_err("bms psy does not support resistance, rc=%d\n", rc);
 		return rc;
 	}
 
-	/* If no battery is connected, return max possible flash current */
+	/* The OTG limit applies even when the BMS power supply is absent. */
 	if (!rbatt_uohm) {
 		*max_current = (otg_enable == POWER_SUPPLY_SCOPE_SYSTEM) ?
 			       BHARGER_FLASH_LED_WITH_OTG_MAX_TOTAL_CURRENT_MA :

@@ -74,7 +74,6 @@ struct eth_dev {
 
 	spinlock_t		req_lock;	/* guard {rx,tx}_reqs */
 	struct list_head	tx_reqs, rx_reqs;
-	unsigned int		tx_qlen;
 /* Minimum number of TX USB request queued to UDC */
 #define MAX_TX_REQ_WITH_NO_INT	5
 	int			no_tx_req_used;
@@ -664,16 +663,10 @@ static void tx_complete(struct usb_ep *ep, struct usb_request *req)
 					length++;
 				}
 
-				/* set when tx completion interrupt needed */
-				spin_lock(&dev->req_lock);
-				dev->tx_qlen++;
-				if (dev->tx_qlen == MAX_TX_REQ_WITH_NO_INT) {
-					new_req->no_interrupt = 0;
-					dev->tx_qlen = 0;
-				} else {
-					new_req->no_interrupt = 1;
-				}
-				spin_unlock(&dev->req_lock);
+				/* Always request completion IRQ so dwc3 High-Speed
+				 * bulk-IN never stalls with unreleased tx_reqs.
+				 */
+				new_req->no_interrupt = 0;
 				new_req->length = length;
 				new_req->complete = tx_complete;
 				retval = usb_ep_queue(in, new_req, GFP_ATOMIC);
@@ -952,8 +945,10 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 			tail_room = extra_alloc;
 			new_skb = skb_copy_expand(skb, 0, tail_room,
 						  GFP_ATOMIC);
-			if (!new_skb)
-				return -ENOMEM;
+			if (!new_skb) {
+				dev_kfree_skb_any(skb);
+				goto drop;
+			}
 			dev_kfree_skb_any(skb);
 			skb = new_skb;
 			dev->skb_expand_cnt++;
@@ -982,21 +977,10 @@ static netdev_tx_t eth_start_xmit(struct sk_buff *skb,
 
 	req->length = length;
 
-	/* throttle highspeed IRQ rate back slightly */
-	if (gadget_is_dualspeed(dev->gadget) &&
-			 (dev->gadget->speed == USB_SPEED_HIGH)) {
-		spin_lock_irqsave(&dev->req_lock, flags);
-		dev->tx_qlen++;
-		if (dev->tx_qlen == MAX_TX_REQ_WITH_NO_INT) {
-			req->no_interrupt = 0;
-			dev->tx_qlen = 0;
-		} else {
-			req->no_interrupt = 1;
-		}
-		spin_unlock_irqrestore(&dev->req_lock, flags);
-	} else {
-		req->no_interrupt = 0;
-	}
+	/* Always request TX completion IRQ: skipping IOC on High-Speed
+	 * bulk-IN transfers can leave dwc3/tx_reqs stalled until link bounce.
+	 */
+	req->no_interrupt = 0;
 
 	retval = usb_ep_queue(in, req, GFP_ATOMIC);
 	switch (retval) {
@@ -1016,10 +1000,10 @@ drop:
 		dev->net->stats.tx_dropped++;
 multiframe:
 		spin_lock_irqsave(&dev->req_lock, flags);
-		if (list_empty(&dev->tx_reqs))
-			netif_start_queue(net);
 		list_add_tail(&req->list, &dev->tx_reqs);
 		spin_unlock_irqrestore(&dev->req_lock, flags);
+		if (netif_carrier_ok(net))
+			netif_wake_queue(net);
 	}
 success:
 	return NETDEV_TX_OK;
@@ -1035,7 +1019,6 @@ static void eth_start(struct eth_dev *dev, gfp_t gfp_flags)
 	rx_fill(dev, gfp_flags);
 
 	/* and open the tx floodgates */
-	dev->tx_qlen = 0;
 	netif_wake_queue(dev->net);
 }
 
