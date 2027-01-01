@@ -26,6 +26,7 @@
  * we will create a sysfs which called /sys/kernel/oppo_display,
  * In that directory, oppo display private api can be called
  */
+#include <linux/backlight.h>
 #include <linux/notifier.h>
 #include <linux/msm_drm_notify.h>
 #include "oppo_mm_kevent_fb.h"
@@ -2424,21 +2425,70 @@ static ssize_t oppo_display_get_max_brightness(struct kobject *kobj,
 	struct kobj_attribute *attr, char *buf)
 {
 	struct dsi_display *display = get_main_display();
-	struct dsi_panel *panel = display->panel;
+	int cap = READ_ONCE(oppo_debug_max_brightness);
 
-	if(oppo_debug_max_brightness == 0) {
-		return sprintf(buf, "%d\n", panel->bl_config.bl_normal_max_level);
-	} else {
-		return sprintf(buf, "%d\n", oppo_debug_max_brightness);
-	}
+	if (!display || !display->panel)
+		return -ENODEV;
+
+	if (!cap)
+		cap = display->panel->bl_config.bl_normal_max_level;
+	return sprintf(buf, "%d\n", cap);
 }
 
 static ssize_t oppo_display_set_max_brightness(struct kobject *kobj,
 	struct kobj_attribute *attr,
 	const char *buf, size_t count)
 {
-	sscanf(buf, "%du", &oppo_debug_max_brightness);
+	struct dsi_display *display = get_main_display();
+	struct drm_connector_list_iter iter;
+	struct drm_connector *conn;
+	struct backlight_device *bd;
+	struct dsi_backlight_config *bl;
+	unsigned int cap;
+	int rc;
 
+	rc = kstrtouint(buf, 10, &cap);
+	if (rc)
+		return rc;
+	if (!display || !display->panel || !display->drm_dev)
+		return -ENODEV;
+
+	bl = &display->panel->bl_config;
+	if (cap && (cap <= (bl->bl_min_level ?: 1) || cap > bl->bl_max_level))
+		return -ERANGE;
+
+	/* The iterator pins the connector and its backlight until iter_end. */
+	rc = -ENODEV;
+	drm_connector_list_iter_begin(display->drm_dev, &iter);
+	drm_for_each_connector_iter(conn, &iter) {
+		if (conn != display->drm_conn)
+			continue;
+		bd = to_sde_connector(conn)->bl_device;
+		if (!bd)
+			break;
+
+		mutex_lock(&bd->ops_lock);
+		WRITE_ONCE(oppo_debug_max_brightness, cap);
+		rc = 0;
+		/*
+		 * Reapply the current request on cap changes while the panel is
+		 * active. Auto-brightness can change the requested level while the
+		 * manual cap is in force, and userspace can suppress a same-level
+		 * write after the cap is released.
+		 */
+		if (cap < bl->bl_max_level && bd->props.brightness &&
+		    bl->brightness_normal_max_level &&
+		    bl->brightness_normal_max_level < bl->brightness_max_level &&
+		    get_oppo_display_power_status() == OPPO_DISPLAY_POWER_ON &&
+		    bd->props.power == FB_BLANK_UNBLANK &&
+		    !(bd->props.state & (BL_CORE_FBBLANK | BL_CORE_SUSPENDED)))
+			rc = backlight_update_status(bd);
+		mutex_unlock(&bd->ops_lock);
+		break;
+	}
+	drm_connector_list_iter_end(&iter);
+	if (rc)
+		return rc;
 	return count;
 }
 

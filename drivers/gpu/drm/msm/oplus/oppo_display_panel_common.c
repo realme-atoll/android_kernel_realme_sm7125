@@ -73,7 +73,7 @@ int oppo_display_panel_get_max_brightness(void *buf)
 {
 	uint32_t *max_brightness = buf;
 
-	(*max_brightness) = oppo_debug_max_brightness;
+	*max_brightness = READ_ONCE(oppo_debug_max_brightness);
 
 	return 0;
 }
@@ -82,7 +82,7 @@ int oppo_display_panel_set_max_brightness(void *buf)
 {
 	uint32_t *max_brightness = buf;
 
-	oppo_debug_max_brightness = (*max_brightness);
+	WRITE_ONCE(oppo_debug_max_brightness, *max_brightness);
 
 	return 0;
 }
