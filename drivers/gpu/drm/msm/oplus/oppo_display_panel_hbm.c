@@ -83,7 +83,7 @@ int dsi_panel_hbm_off(struct dsi_panel *panel)
 	mutex_lock(&panel->panel_lock);
 
 	if (!dsi_panel_initialized(panel)) {
-		rc = -EINVAL;
+		rc = 0;
 		goto error;
 	}
 

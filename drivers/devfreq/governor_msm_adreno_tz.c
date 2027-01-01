@@ -150,11 +150,8 @@ static ssize_t adrenoboost_store(struct device *dev,
 {
 	unsigned int val;
 
-	if (kstrtouint(buf, 10, &val) < 0)
+	if (kstrtouint(buf, 10, &val) || val > 3)
 		return -EINVAL;
-
-	if (val > 3)
-		val = 3;
 
 	adrenoboost = val;
 	return count;
@@ -167,9 +164,7 @@ static DEVICE_ATTR(adrenoboost, 0664,
 static const struct device_attribute *adreno_tz_attr_list[] = {
 		&dev_attr_gpu_load,
 		&dev_attr_suspend_time,
-#if 1
 		&dev_attr_adrenoboost,
-#endif
 		NULL
 };
 
@@ -388,16 +383,12 @@ static int tz_get_target_freq(struct devfreq *devfreq, unsigned long *freq)
 
 	*freq = stats.current_frequency;
 	priv->bin.total_time += stats.total_time;
-#if 1
-	// scale busy time up based on adrenoboost parameter, only if MIN_BUSY exceeded...
+	/* Apply AdrenoBoost only once the busy-time threshold is reached. */
 	if ((unsigned int)(priv->bin.busy_time + stats.busy_time) >= MIN_BUSY) {
-		priv->bin.busy_time += stats.busy_time * (1 + (adrenoboost*3)/2);
+		priv->bin.busy_time += stats.busy_time * (1 + (adrenoboost * 3) / 2);
 	} else {
 		priv->bin.busy_time += stats.busy_time;
 	}
-#else
-	priv->bin.busy_time += stats.busy_time;
-#endif
 
 	if (stats.private_data)
 		context_count =  *((int *)stats.private_data);
