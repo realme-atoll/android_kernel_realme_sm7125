@@ -1980,17 +1980,19 @@ static ssize_t oppo_display_set_dimlayer_hbm(struct kobject *kobj,
 	const char *buf, size_t count)
 {
 	struct dsi_display *display = get_main_display();
-	struct drm_connector *dsi_connector = display->drm_conn;
+	struct drm_connector *dsi_connector = display ? display->drm_conn : NULL;
 	int err = 0;
 	int value = 0;
 
-	sscanf(buf, "%d", &value);
+	if (kstrtoint(buf, 10, &value))
+		return -EINVAL;
 	value = !!value;
 
 	if (oppo_dimlayer_hbm == value) {
 		return count;
 	}
 
+	/* The fingerprint dim layer and user-selected panel HBM are independent. */
 	if (!dsi_connector || !dsi_connector->state || !dsi_connector->state->crtc) {
 		pr_err("[%s]: display not ready\n", __func__);
 

@@ -26,13 +26,13 @@ static int kstrtouint(const char *buf, unsigned int base, unsigned int *value) {
     *value = parsed;
     return 0;
 }
-static ssize_t adrenoboost_save(struct device *dev, struct device_attribute *attr,
+static ssize_t adrenoboost_store(struct device *dev, struct device_attribute *attr,
                               const char *buf, size_t count)
-''' + function_body('drivers/devfreq/governor_msm_adreno_tz.c', 'adrenoboost_save') + r'''
+''' + function_body('drivers/devfreq/governor_msm_adreno_tz.c', 'adrenoboost_store') + r'''
 int main(void) {
     const char *valid[] = { "0", "1\n", "2", "3" };
     for (unsigned int i = 0; i < 4; i++) {
-        assert(adrenoboost_save(NULL, NULL, valid[i], strlen(valid[i])) ==
+        assert(adrenoboost_store(NULL, NULL, valid[i], strlen(valid[i])) ==
                (ssize_t)strlen(valid[i]));
         assert(adrenoboost == i);
     }
@@ -40,7 +40,7 @@ int main(void) {
                               "4294967296", "999999999999999999999999" };
     for (unsigned int i = 0; i < sizeof(invalid) / sizeof(invalid[0]); i++) {
         adrenoboost = 2;
-        assert(adrenoboost_save(NULL, NULL, invalid[i], strlen(invalid[i])) < 0);
+        assert(adrenoboost_store(NULL, NULL, invalid[i], strlen(invalid[i])) < 0);
         assert(adrenoboost == 2);
     }
     puts("PASS: GPU boost range, malformed input and overflow preserve state");

@@ -247,9 +247,10 @@ int elevator_init(struct request_queue *q, char *name)
 			e = elevator_get(q, CONFIG_DEFAULT_IOSCHED, false);
 
 		if (!e) {
-			printk(KERN_ERR
-				"Default I/O scheduler not found. " \
-				"Using noop.\n");
+			if (!IS_ENABLED(CONFIG_DEFAULT_MQ_DEADLINE))
+				printk(KERN_ERR
+					"Default I/O scheduler not found. " \
+					"Using noop.\n");
 			e = elevator_get(q, "noop", false);
 		}
 	}
