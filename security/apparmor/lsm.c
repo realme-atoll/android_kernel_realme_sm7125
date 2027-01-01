@@ -24,7 +24,6 @@
 #include <linux/audit.h>
 #include <linux/user_namespace.h>
 #include <linux/kmemleak.h>
-#include <linux/uaccess.h>
 #include <net/sock.h>
 
 #include "include/apparmor.h"
@@ -755,71 +754,6 @@ struct lsm_blob_sizes apparmor_blob_sizes __lsm_ro_after_init = {
 	.lbs_task = sizeof(struct aa_task_ctx),
 };
 
-static int apparmor_socket_getpeersec_stream(struct socket *sock,
-					     char __user *optval,
-					     int __user *optlen, unsigned len)
-{
-	struct sock *sk;
-	const struct cred *cred;
-	struct aa_label *label = NULL, *raw;
-	struct aa_ns *current_ns;
-	char *name = NULL;
-	int slen, error = 0;
-
-	if (!apparmor_initialized || !sock || !optlen)
-		return -ENOPROTOOPT;
-
-	sk = sock->sk;
-	if (!sk || sk->sk_family != PF_UNIX)
-		return -ENOPROTOOPT;
-
-	spin_lock(&sk->sk_peer_lock);
-	cred = sk->sk_peer_cred ? get_cred(sk->sk_peer_cred) : NULL;
-	spin_unlock(&sk->sk_peer_lock);
-	if (!cred)
-		return -ENOPROTOOPT;
-
-	if (!cred->security) {
-		put_cred(cred);
-		return -ENOPROTOOPT;
-	}
-
-	raw = cred_label(cred);
-	if (!raw) {
-		put_cred(cred);
-		return -ENOPROTOOPT;
-	}
-	label = aa_get_newest_label(raw);
-	put_cred(cred);
-	if (!label)
-		return -ENOPROTOOPT;
-
-	current_ns = aa_get_current_ns();
-	slen = aa_label_asxprint(&name, current_ns, label,
-				 FLAG_SHOW_MODE | FLAG_VIEW_SUBNS |
-				 FLAG_HIDDEN_UNCONFINED, GFP_ATOMIC);
-	aa_put_ns(current_ns);
-	aa_put_label(label);
-
-	if (slen < 0)
-		return slen;
-
-	slen += 1; /* include trailing NUL for SO_PEERSEC */
-	if (slen > len) {
-		error = -ERANGE;
-		goto out_len;
-	}
-
-	if (!optval || copy_to_user(optval, name, slen))
-		error = -EFAULT;
-
-out_len:
-	if (put_user(slen, optlen))
-		error = -EFAULT;
-	kfree(name);
-	return error;
-}
-
 static struct security_hook_list apparmor_hooks[] __lsm_ro_after_init = {
 	LSM_HOOK_INIT(ptrace_access_check, apparmor_ptrace_access_check),
 	LSM_HOOK_INIT(ptrace_traceme, apparmor_ptrace_traceme),
@@ -867,8 +801,6 @@ static struct security_hook_list apparmor_hooks[] __lsm_ro_after_init = {
 	LSM_HOOK_INIT(task_alloc, apparmor_task_alloc),
 	LSM_HOOK_INIT(task_setrlimit, apparmor_task_setrlimit),
 	LSM_HOOK_INIT(task_kill, apparmor_task_kill),
-
-	LSM_HOOK_INIT(socket_getpeersec_stream, apparmor_socket_getpeersec_stream),
 };
 
 /*
@@ -964,18 +896,7 @@ module_param_named(paranoid_load, aa_g_paranoid_load, aabool, S_IRUGO);
 
 /* Boot time disable flag */
 static int apparmor_enabled __lsm_ro_after_init = 1;
-
-/* libapparmor's aa_is_enabled() checks for 'Y'/'N' rather than '1'/'0'. */
-static int param_get_aaenabled(char *buffer, const struct kernel_param *kp)
-{
-	return sprintf(buffer, "%c\n", *(int *)kp->arg ? 'Y' : 'N');
-}
-
-static const struct kernel_param_ops param_ops_aaenabled = {
-	.get = param_get_aaenabled,
-};
-
-module_param_cb(enabled, &param_ops_aaenabled, &apparmor_enabled, 0444);
+module_param_named(enabled, apparmor_enabled, int, 0444);
 
 static int __init apparmor_enabled_setup(char *str)
 {
